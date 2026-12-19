@@ -198,6 +198,34 @@ zmk_studio_Response set_flavor(const zmk_studio_Request *req) {
     return CORE_RESPONSE(set_flavor, true);
 }
 
+zmk_studio_Response get_hold_tap_timing(const zmk_studio_Request *req) {
+    LOG_DBG("");
+    zmk_core_GetHoldTapTimingResponse resp = zmk_core_GetHoldTapTimingResponse_init_zero;
+    struct zmk_hold_tap_timing timing;
+    zmk_hold_tap_get_timing(&timing);
+    resp.lt_quick_tap_ms = timing.lt_quick_tap_ms;
+    resp.lt_require_prior_idle_ms = timing.lt_require_prior_idle_ms;
+    resp.mt_quick_tap_ms = timing.mt_quick_tap_ms;
+    resp.mt_require_prior_idle_ms = timing.mt_require_prior_idle_ms;
+    return CORE_RESPONSE(get_hold_tap_timing, resp);
+}
+
+zmk_studio_Response set_hold_tap_timing(const zmk_studio_Request *req) {
+    LOG_DBG("");
+    const zmk_core_SetHoldTapTimingRequest *r =
+        &req->subsystem.core.request_type.set_hold_tap_timing;
+    struct zmk_hold_tap_timing timing = {
+        .lt_quick_tap_ms = r->lt_quick_tap_ms,
+        .lt_require_prior_idle_ms = r->lt_require_prior_idle_ms,
+        .mt_quick_tap_ms = r->mt_quick_tap_ms,
+        .mt_require_prior_idle_ms = r->mt_require_prior_idle_ms,
+    };
+    if (zmk_hold_tap_set_timing(&timing) < 0) {
+        return CORE_RESPONSE(set_hold_tap_timing, false);
+    }
+    return CORE_RESPONSE(set_hold_tap_timing, true);
+}
+
 zmk_studio_Response get_os_config(const zmk_studio_Request *req) {
     LOG_DBG("");
     zmk_core_GetOsConfigResponse resp = zmk_core_GetOsConfigResponse_init_zero;
@@ -462,6 +490,8 @@ ZMK_RPC_SUBSYSTEM_HANDLER(core, get_tapping_term, ZMK_STUDIO_RPC_HANDLER_UNSECUR
 ZMK_RPC_SUBSYSTEM_HANDLER(core, set_tapping_term, ZMK_STUDIO_RPC_HANDLER_SECURED);
 ZMK_RPC_SUBSYSTEM_HANDLER(core, get_flavor, ZMK_STUDIO_RPC_HANDLER_UNSECURED);
 ZMK_RPC_SUBSYSTEM_HANDLER(core, set_flavor, ZMK_STUDIO_RPC_HANDLER_SECURED);
+ZMK_RPC_SUBSYSTEM_HANDLER(core, get_hold_tap_timing, ZMK_STUDIO_RPC_HANDLER_UNSECURED);
+ZMK_RPC_SUBSYSTEM_HANDLER(core, set_hold_tap_timing, ZMK_STUDIO_RPC_HANDLER_SECURED);
 ZMK_RPC_SUBSYSTEM_HANDLER(core, get_os_config, ZMK_STUDIO_RPC_HANDLER_UNSECURED);
 ZMK_RPC_SUBSYSTEM_HANDLER(core, set_os_config, ZMK_STUDIO_RPC_HANDLER_SECURED);
 #if IS_ENABLED(CONFIG_ZMK_BLE)

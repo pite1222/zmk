@@ -87,3 +87,16 @@ int zmk_hold_tap_get_default_tapping_term(void);
 // -1 = no override; otherwise 0 = hold-preferred, 1 = balanced, 2 = tap-preferred.
 int8_t zmk_hold_tap_get_flavor(void);
 void zmk_hold_tap_set_flavor(int8_t flavor);
+
+// Runtime Layer-Tap / Mod-Tap timing overrides (set via ZMK Studio RPC).
+// Each field: INT32_MIN = no override (use the behavior's devicetree default),
+// -1 = disabled, >= 0 = override in milliseconds.
+struct zmk_hold_tap_timing {
+    int32_t lt_quick_tap_ms;
+    int32_t lt_require_prior_idle_ms;
+    int32_t mt_quick_tap_ms;
+    int32_t mt_require_prior_idle_ms;
+};
+
+void zmk_hold_tap_get_timing(struct zmk_hold_tap_timing *timing);
+int zmk_hold_tap_set_timing(const struct zmk_hold_tap_timing *timing);

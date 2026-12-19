@@ -19,6 +19,7 @@
 #include <zmk/events/keycode_state_changed.h>
 #include <zmk/behavior.h>
 #include <zephyr/settings/settings.h>
+#include <limits.h>
 
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
@@ -28,6 +29,14 @@ static int32_t tapping_term_override = -1;
 // Global hold-tap flavor override. -1 = use per-behavior devicetree default;
 // otherwise a `enum flavor` value (0 = hold-preferred, 1 = balanced, 2 = tap-preferred).
 static int8_t flavor_override = -1;
+
+// Per-class quick-tap / require-prior-idle overrides.
+// INT32_MIN = no override (use the behavior's devicetree default);
+// -1 = disabled; >= 0 = override in milliseconds.
+static int32_t lt_quick_tap_ms_override = INT32_MIN;
+static int32_t lt_require_prior_idle_ms_override = INT32_MIN;
+static int32_t mt_quick_tap_ms_override = INT32_MIN;
+static int32_t mt_require_prior_idle_ms_override = INT32_MIN;
 
 int zmk_hold_tap_get_tapping_term(void) {
     return tapping_term_override;
@@ -54,6 +63,62 @@ void zmk_hold_tap_set_flavor(int8_t flavor) {
     settings_save_one("hold_tap/flavor", &flavor_override, sizeof(flavor_override));
 }
 
+static bool hold_tap_timing_value_valid(int32_t value) { return value == INT32_MIN || value >= -1; }
+
+void zmk_hold_tap_get_timing(struct zmk_hold_tap_timing *timing) {
+    timing->lt_quick_tap_ms = lt_quick_tap_ms_override;
+    timing->lt_require_prior_idle_ms = lt_require_prior_idle_ms_override;
+    timing->mt_quick_tap_ms = mt_quick_tap_ms_override;
+    timing->mt_require_prior_idle_ms = mt_require_prior_idle_ms_override;
+}
+
+int zmk_hold_tap_set_timing(const struct zmk_hold_tap_timing *timing) {
+    if (timing == NULL || !hold_tap_timing_value_valid(timing->lt_quick_tap_ms) ||
+        !hold_tap_timing_value_valid(timing->lt_require_prior_idle_ms) ||
+        !hold_tap_timing_value_valid(timing->mt_quick_tap_ms) ||
+        !hold_tap_timing_value_valid(timing->mt_require_prior_idle_ms)) {
+        return -EINVAL;
+    }
+
+    lt_quick_tap_ms_override = timing->lt_quick_tap_ms;
+    lt_require_prior_idle_ms_override = timing->lt_require_prior_idle_ms;
+    mt_quick_tap_ms_override = timing->mt_quick_tap_ms;
+    mt_require_prior_idle_ms_override = timing->mt_require_prior_idle_ms;
+
+    LOG_INF("Hold-tap timing overrides set: lt_quick=%d lt_idle=%d mt_quick=%d mt_idle=%d",
+            lt_quick_tap_ms_override, lt_require_prior_idle_ms_override, mt_quick_tap_ms_override,
+            mt_require_prior_idle_ms_override);
+
+    settings_save_one("hold_tap/lt_quick_tap_ms", &lt_quick_tap_ms_override,
+                      sizeof(lt_quick_tap_ms_override));
+    settings_save_one("hold_tap/lt_require_prior_idle_ms", &lt_require_prior_idle_ms_override,
+                      sizeof(lt_require_prior_idle_ms_override));
+    settings_save_one("hold_tap/mt_quick_tap_ms", &mt_quick_tap_ms_override,
+                      sizeof(mt_quick_tap_ms_override));
+    settings_save_one("hold_tap/mt_require_prior_idle_ms", &mt_require_prior_idle_ms_override,
+                      sizeof(mt_require_prior_idle_ms_override));
+    return 0;
+}
+
+static int hold_tap_settings_load_timing(const char *name, size_t len, settings_read_cb read_cb,
+                                         void *cb_arg, const char *key, int32_t *dest) {
+    const char *next;
+    if (settings_name_steq(name, key, &next) && !next) {
+        if (len != sizeof(*dest)) {
+            return -EINVAL;
+        }
+        int rc = read_cb(cb_arg, dest, sizeof(*dest));
+        if (rc >= 0) {
+            if (!hold_tap_timing_value_valid(*dest)) {
+                *dest = INT32_MIN;
+            }
+            LOG_INF("Loaded %s override: %d", key, *dest);
+        }
+        return MIN(rc, 0);
+    }
+    return -ENOENT;
+}
+
 static int hold_tap_settings_load_cb(const char *name, size_t len,
                                      settings_read_cb read_cb, void *cb_arg) {
     const char *next;
@@ -75,6 +140,27 @@ static int hold_tap_settings_load_cb(const char *name, size_t len,
             LOG_INF("Loaded flavor override: %d", flavor_override);
         }
         return MIN(rc, 0);
+    }
+
+    int rc = hold_tap_settings_load_timing(name, len, read_cb, cb_arg, "lt_quick_tap_ms",
+                                           &lt_quick_tap_ms_override);
+    if (rc != -ENOENT) {
+        return rc;
+    }
+    rc = hold_tap_settings_load_timing(name, len, read_cb, cb_arg, "lt_require_prior_idle_ms",
+                                       &lt_require_prior_idle_ms_override);
+    if (rc != -ENOENT) {
+        return rc;
+    }
+    rc = hold_tap_settings_load_timing(name, len, read_cb, cb_arg, "mt_quick_tap_ms",
+                                       &mt_quick_tap_ms_override);
+    if (rc != -ENOENT) {
+        return rc;
+    }
+    rc = hold_tap_settings_load_timing(name, len, read_cb, cb_arg, "mt_require_prior_idle_ms",
+                                       &mt_require_prior_idle_ms_override);
+    if (rc != -ENOENT) {
+        return rc;
     }
     return -ENOENT;
 }
@@ -113,6 +199,12 @@ enum decision_moment {
     HT_QUICK_TAP,
 };
 
+enum hold_tap_class {
+    HOLD_TAP_CLASS_OTHER = 0,
+    HOLD_TAP_CLASS_LAYER_TAP,
+    HOLD_TAP_CLASS_MOD_TAP,
+};
+
 struct behavior_hold_tap_config {
     int tapping_term_ms;
     char *hold_behavior_dev;
@@ -120,6 +212,7 @@ struct behavior_hold_tap_config {
     int quick_tap_ms;
     int require_prior_idle_ms;
     enum flavor flavor;
+    enum hold_tap_class hold_tap_class;
     bool hold_while_undecided;
     bool hold_while_undecided_linger;
     bool retro_tap;
@@ -134,6 +227,32 @@ static inline int32_t effective_tapping_term(const struct behavior_hold_tap_conf
 
 static inline enum flavor effective_flavor(const struct behavior_hold_tap_config *cfg) {
     return (flavor_override >= 0) ? (enum flavor)flavor_override : (enum flavor)cfg->flavor;
+}
+
+static inline int32_t apply_timing_override(int32_t override, int dt_default) {
+    return (override == INT32_MIN) ? dt_default : override;
+}
+
+static inline int32_t effective_quick_tap_ms(const struct behavior_hold_tap_config *cfg) {
+    switch (cfg->hold_tap_class) {
+    case HOLD_TAP_CLASS_LAYER_TAP:
+        return apply_timing_override(lt_quick_tap_ms_override, cfg->quick_tap_ms);
+    case HOLD_TAP_CLASS_MOD_TAP:
+        return apply_timing_override(mt_quick_tap_ms_override, cfg->quick_tap_ms);
+    default:
+        return cfg->quick_tap_ms;
+    }
+}
+
+static inline int32_t effective_require_prior_idle_ms(const struct behavior_hold_tap_config *cfg) {
+    switch (cfg->hold_tap_class) {
+    case HOLD_TAP_CLASS_LAYER_TAP:
+        return apply_timing_override(lt_require_prior_idle_ms_override, cfg->require_prior_idle_ms);
+    case HOLD_TAP_CLASS_MOD_TAP:
+        return apply_timing_override(mt_require_prior_idle_ms_override, cfg->require_prior_idle_ms);
+    default:
+        return cfg->require_prior_idle_ms;
+    }
 }
 
 struct behavior_hold_tap_data {
@@ -211,11 +330,13 @@ static void store_last_hold_tapped(struct active_hold_tap *hold_tap) {
 }
 
 static bool is_quick_tap(struct active_hold_tap *hold_tap) {
-    if ((last_tapped.timestamp + hold_tap->config->require_prior_idle_ms) > hold_tap->timestamp) {
+    if ((last_tapped.timestamp + effective_require_prior_idle_ms(hold_tap->config)) >
+        hold_tap->timestamp) {
         return true;
     } else {
         return (last_tapped.position == hold_tap->position) &&
-               (last_tapped.timestamp + hold_tap->config->quick_tap_ms) > hold_tap->timestamp;
+               (last_tapped.timestamp + effective_quick_tap_ms(hold_tap->config)) >
+                   hold_tap->timestamp;
     }
 }
 
@@ -926,6 +1047,13 @@ static int behavior_hold_tap_init(const struct device *dev) {
     return 0;
 }
 
+#define HOLD_TAP_CLASS_FOR_INST(n)                                                                 \
+    (DT_NODE_HAS_COMPAT(DT_INST_PHANDLE_BY_IDX(n, bindings, 0), zmk_behavior_momentary_layer)      \
+         ? HOLD_TAP_CLASS_LAYER_TAP                                                                \
+         : (DT_NODE_HAS_COMPAT(DT_INST_PHANDLE_BY_IDX(n, bindings, 0), zmk_behavior_key_press)     \
+                ? HOLD_TAP_CLASS_MOD_TAP                                                           \
+                : HOLD_TAP_CLASS_OTHER))
+
 #define KP_INST(n)                                                                                 \
     static const struct behavior_hold_tap_config behavior_hold_tap_config_##n = {                  \
         .tapping_term_ms = DT_INST_PROP(n, tapping_term_ms),                                       \
@@ -936,6 +1064,7 @@ static int behavior_hold_tap_init(const struct device *dev) {
                                      ? DT_INST_PROP(n, quick_tap_ms)                               \
                                      : DT_INST_PROP(n, require_prior_idle_ms),                     \
         .flavor = DT_ENUM_IDX(DT_DRV_INST(n), flavor),                                             \
+        .hold_tap_class = HOLD_TAP_CLASS_FOR_INST(n),                                              \
         .hold_while_undecided = DT_INST_PROP(n, hold_while_undecided),                             \
         .hold_while_undecided_linger = DT_INST_PROP(n, hold_while_undecided_linger),               \
         .retro_tap = DT_INST_PROP(n, retro_tap),                                                   \
