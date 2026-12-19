@@ -43,9 +43,9 @@ manifest:
     # Keep in sync with the conductor config repo's west.yml (which overrides
     # this pin in CI builds — this one only matters for standalone fork builds,
     # where a stale pin silently drops conductor RPC protos). Bump per release.
-    # Pinned to zmk-studio-messages PR #1 (hold-tap timing get/set RPC).
+    # Pinned to zmk-studio-messages release/conductor-1.1.0 (hold-tap timing get/set RPC).
     - name: zmk-studio-messages
-      revision: 6f0d9743132515004ad2eaebd563690c581b0993
+      revision: release/conductor-1.1.0
       path: modules/msgs/zmk-studio-messages
       remote: pite1222
   group-filter: [+optional]
