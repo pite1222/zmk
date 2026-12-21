@@ -19,7 +19,7 @@ properties:
     const: 0
   type:
     type: int
-    default: 0x02  # INPUT_EV_REL
+    default: 0x02 # INPUT_EV_REL
   codes:
     type: array
     required: true
@@ -37,5 +37,4 @@ properties:
       Layer index that disables acceleration while active. Set to -1
       (default) to never bypass.
 
-input-processor-cells:
-  []
+input-processor-cells: []
