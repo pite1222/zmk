@@ -73,6 +73,16 @@ ZMK_RPC_SUBSYSTEM(pointing)
 #define DEFAULT_ACCEL_MIN_MILLI 1700
 #define DEFAULT_ACCEL_SLOW_RANGE 11
 
+/* Shipping scroll-acceleration defaults. Conservative vs cursor accel:
+ * macOS also applies OS wheel acceleration, so the firmware curve stays
+ * milder (1.8x) and leaves the low-speed zone off (min 1.0x / slow_range 0). */
+#define DEFAULT_SCROLL_ACCEL_ENABLED 1
+#define DEFAULT_SCROLL_ACCEL_MAX_MILLI 1800
+#define DEFAULT_SCROLL_ACCEL_THRESHOLD 8
+#define DEFAULT_SCROLL_ACCEL_RANGE 24
+#define DEFAULT_SCROLL_ACCEL_MIN_MILLI 1000
+#define DEFAULT_SCROLL_ACCEL_SLOW_RANGE 0
+
 /*
  * Try to get the trackball device from devicetree.
  * The conductor board defines it as &trackball in the overlay.
@@ -113,6 +123,17 @@ volatile int32_t studio_accel_min_milli = 1000; /* low-speed gain x1000 (1000 = 
 volatile int32_t studio_accel_slow_range = 6;   /* counts/poll span of min->1.0x ramp */
 
 /*
+ * Global variables for the studio_scroll_accel input processor (scroll
+ * acceleration). Independent of studio_accel_*. enabled=0 => passthrough.
+ */
+volatile int32_t studio_scroll_accel_enabled = DEFAULT_SCROLL_ACCEL_ENABLED;
+volatile int32_t studio_scroll_accel_max_milli = DEFAULT_SCROLL_ACCEL_MAX_MILLI;
+volatile int32_t studio_scroll_accel_threshold = DEFAULT_SCROLL_ACCEL_THRESHOLD;
+volatile int32_t studio_scroll_accel_range = DEFAULT_SCROLL_ACCEL_RANGE;
+volatile int32_t studio_scroll_accel_min_milli = DEFAULT_SCROLL_ACCEL_MIN_MILLI;
+volatile int32_t studio_scroll_accel_slow_range = DEFAULT_SCROLL_ACCEL_SLOW_RANGE;
+
+/*
  * Persistent sensitivity settings.
  * numerator/denominator form a rational multiplier.
  * Default is 1/1 (no scaling change), CPI = 0 means "use default".
@@ -141,6 +162,16 @@ static struct {
      * blobs; apply_accel() maps 0 to the defaults). */
     uint32_t accel_min_milli;
     uint32_t accel_slow_range;
+    /* Appended after 1.1.0. Older blobs take the size-mismatch migration
+     * path, which seeds these with the shipping scroll-accel defaults
+     * before overlaying the saved prefix so cursor/scroll/CPI/accel stay
+     * intact. */
+    uint32_t scroll_accel_enabled;
+    uint32_t scroll_accel_max_milli;
+    uint32_t scroll_accel_threshold;
+    uint32_t scroll_accel_range;
+    uint32_t scroll_accel_min_milli;
+    uint32_t scroll_accel_slow_range;
 } pointing_settings = {
     .cursor_numerator = 1,
     .cursor_denominator = 1,
@@ -165,6 +196,12 @@ static struct {
     .accel_range = DEFAULT_ACCEL_RANGE,
     .accel_min_milli = DEFAULT_ACCEL_MIN_MILLI,
     .accel_slow_range = DEFAULT_ACCEL_SLOW_RANGE,
+    .scroll_accel_enabled = DEFAULT_SCROLL_ACCEL_ENABLED,
+    .scroll_accel_max_milli = DEFAULT_SCROLL_ACCEL_MAX_MILLI,
+    .scroll_accel_threshold = DEFAULT_SCROLL_ACCEL_THRESHOLD,
+    .scroll_accel_range = DEFAULT_SCROLL_ACCEL_RANGE,
+    .scroll_accel_min_milli = DEFAULT_SCROLL_ACCEL_MIN_MILLI,
+    .scroll_accel_slow_range = DEFAULT_SCROLL_ACCEL_SLOW_RANGE,
 };
 
 /* AML-specific persistent storage */
@@ -207,6 +244,7 @@ static int pointing_settings_set(const char *name, size_t len,
 static void apply_sensitivity(void);
 static void apply_precision(void);
 static void apply_accel(void);
+static void apply_scroll_accel(void);
 
 SETTINGS_STATIC_HANDLER_DEFINE(zmk_pointing_studio, "pointing/studio",
                                 NULL, pointing_settings_set, NULL, NULL);
@@ -237,6 +275,15 @@ static int pointing_settings_set(const char *name, size_t len,
             pointing_settings.accel_range = DEFAULT_ACCEL_RANGE;
             pointing_settings.accel_min_milli = DEFAULT_ACCEL_MIN_MILLI;
             pointing_settings.accel_slow_range = DEFAULT_ACCEL_SLOW_RANGE;
+            /* Seed scroll-accel shipping defaults: a 1.1.0 (or older) blob
+             * has no scroll_accel_* fields, so the appended tail must not
+             * stay zero-filled (enabled=0) after the prefix is overlaid. */
+            pointing_settings.scroll_accel_enabled = DEFAULT_SCROLL_ACCEL_ENABLED;
+            pointing_settings.scroll_accel_max_milli = DEFAULT_SCROLL_ACCEL_MAX_MILLI;
+            pointing_settings.scroll_accel_threshold = DEFAULT_SCROLL_ACCEL_THRESHOLD;
+            pointing_settings.scroll_accel_range = DEFAULT_SCROLL_ACCEL_RANGE;
+            pointing_settings.scroll_accel_min_milli = DEFAULT_SCROLL_ACCEL_MIN_MILLI;
+            pointing_settings.scroll_accel_slow_range = DEFAULT_SCROLL_ACCEL_SLOW_RANGE;
             /* Read old data over the defaults */
             int rc = read_cb(cb_arg, &pointing_settings, read_len);
             if (rc >= 0) {
@@ -247,6 +294,7 @@ static int pointing_settings_set(const char *name, size_t len,
                 apply_sensitivity();
                 apply_precision();
                 apply_accel();
+                apply_scroll_accel();
             }
             return rc;
         }
@@ -264,12 +312,13 @@ static int pointing_settings_set(const char *name, size_t len,
             studio_scroll_denominator = (int32_t)pointing_settings.scroll_denominator;
             studio_scroll_inverted = (pointing_settings.scroll_inverted != 0);
             apply_sensitivity();
-            /* Also re-apply precision + accel globals: pointing_studio_init
-             * (SYS_INIT) ran before settings_load(), so without this the
-             * saved values sat in pointing_settings without reaching the
-             * input processors until the next Studio RPC. */
+            /* Also re-apply precision + accel + scroll-accel globals:
+             * pointing_studio_init (SYS_INIT) ran before settings_load(), so
+             * without this the saved values sat in pointing_settings without
+             * reaching the input processors until the next Studio RPC. */
             apply_precision();
             apply_accel();
+            apply_scroll_accel();
             LOG_INF("Applied pointing settings from flash: inverted=%d", (int)studio_scroll_inverted);
         }
         return rc;
@@ -552,6 +601,63 @@ static void apply_accel(void) {
 }
 
 /*
+ * Push the stored scroll-acceleration parameters into the runtime globals
+ * read by the studio_scroll_accel input processor. Independent of
+ * apply_accel(). slow_range 0 is a valid shipping value (low-speed zone
+ * off) and is not remapped.
+ */
+static void apply_scroll_accel(void) {
+    if (pointing_settings.scroll_accel_max_milli == 0) {
+        pointing_settings.scroll_accel_max_milli = DEFAULT_SCROLL_ACCEL_MAX_MILLI;
+    }
+    if (pointing_settings.scroll_accel_range == 0) {
+        pointing_settings.scroll_accel_range = DEFAULT_SCROLL_ACCEL_RANGE;
+    }
+    if (pointing_settings.scroll_accel_min_milli == 0) {
+        /* Zero = unset (old blob / old client): low-speed zone off. */
+        pointing_settings.scroll_accel_min_milli = DEFAULT_SCROLL_ACCEL_MIN_MILLI;
+    }
+
+    if (pointing_settings.scroll_accel_max_milli < ACCEL_MAX_MILLI_MIN) {
+        pointing_settings.scroll_accel_max_milli = ACCEL_MAX_MILLI_MIN;
+    }
+    if (pointing_settings.scroll_accel_max_milli > ACCEL_MAX_MILLI_MAX) {
+        pointing_settings.scroll_accel_max_milli = ACCEL_MAX_MILLI_MAX;
+    }
+    if (pointing_settings.scroll_accel_threshold > ACCEL_THRESHOLD_MAX) {
+        pointing_settings.scroll_accel_threshold = ACCEL_THRESHOLD_MAX;
+    }
+    if (pointing_settings.scroll_accel_range < ACCEL_RANGE_MIN) {
+        pointing_settings.scroll_accel_range = ACCEL_RANGE_MIN;
+    }
+    if (pointing_settings.scroll_accel_range > ACCEL_RANGE_MAX) {
+        pointing_settings.scroll_accel_range = ACCEL_RANGE_MAX;
+    }
+    if (pointing_settings.scroll_accel_min_milli < ACCEL_MIN_MILLI_MIN) {
+        pointing_settings.scroll_accel_min_milli = ACCEL_MIN_MILLI_MIN;
+    }
+    if (pointing_settings.scroll_accel_min_milli > ACCEL_MIN_MILLI_MAX) {
+        pointing_settings.scroll_accel_min_milli = ACCEL_MIN_MILLI_MAX;
+    }
+    if (pointing_settings.scroll_accel_slow_range > ACCEL_SLOW_RANGE_MAX) {
+        pointing_settings.scroll_accel_slow_range = ACCEL_SLOW_RANGE_MAX;
+    }
+
+    studio_scroll_accel_enabled = (int32_t)pointing_settings.scroll_accel_enabled;
+    studio_scroll_accel_max_milli = (int32_t)pointing_settings.scroll_accel_max_milli;
+    studio_scroll_accel_threshold = (int32_t)pointing_settings.scroll_accel_threshold;
+    studio_scroll_accel_range = (int32_t)pointing_settings.scroll_accel_range;
+    studio_scroll_accel_min_milli = (int32_t)pointing_settings.scroll_accel_min_milli;
+    studio_scroll_accel_slow_range = (int32_t)pointing_settings.scroll_accel_slow_range;
+
+    LOG_INF("Applying scroll accel: enabled=%d max_milli=%d threshold=%d range=%d min_milli=%d "
+            "slow_range=%d",
+            (int)studio_scroll_accel_enabled, (int)studio_scroll_accel_max_milli,
+            (int)studio_scroll_accel_threshold, (int)studio_scroll_accel_range,
+            (int)studio_scroll_accel_min_milli, (int)studio_scroll_accel_slow_range);
+}
+
+/*
  * Apply settings on boot after settings are loaded.
  * This ensures saved sensitivity is restored after power cycle.
  */
@@ -566,6 +672,7 @@ static int pointing_studio_init(void) {
 
     /* Apply acceleration globals (defaults if storage empty) */
     apply_accel();
+    apply_scroll_accel();
 
     /* Restore AML from dedicated aml_persist storage */
     zmk_temp_layer_set_aml_enabled(aml_persist.enabled != 0);
@@ -749,10 +856,17 @@ static int pointing_settings_reset(void) {
     pointing_settings.accel_range = DEFAULT_ACCEL_RANGE;
     pointing_settings.accel_min_milli = DEFAULT_ACCEL_MIN_MILLI;
     pointing_settings.accel_slow_range = DEFAULT_ACCEL_SLOW_RANGE;
+    pointing_settings.scroll_accel_enabled = DEFAULT_SCROLL_ACCEL_ENABLED;
+    pointing_settings.scroll_accel_max_milli = DEFAULT_SCROLL_ACCEL_MAX_MILLI;
+    pointing_settings.scroll_accel_threshold = DEFAULT_SCROLL_ACCEL_THRESHOLD;
+    pointing_settings.scroll_accel_range = DEFAULT_SCROLL_ACCEL_RANGE;
+    pointing_settings.scroll_accel_min_milli = DEFAULT_SCROLL_ACCEL_MIN_MILLI;
+    pointing_settings.scroll_accel_slow_range = DEFAULT_SCROLL_ACCEL_SLOW_RANGE;
 
     /* Apply defaults */
     apply_sensitivity();
     apply_accel();
+    apply_scroll_accel();
     zmk_temp_layer_set_aml_enabled(false);
     /* Clear the live AML deactivation-timeout override too (0 = DTS default),
      * so reset takes effect immediately instead of only after reboot. */
@@ -920,6 +1034,79 @@ zmk_studio_Response set_accel(const zmk_studio_Request *req) {
 
 ZMK_RPC_SUBSYSTEM_HANDLER(pointing, get_accel, ZMK_STUDIO_RPC_HANDLER_SECURED);
 ZMK_RPC_SUBSYSTEM_HANDLER(pointing, set_accel, ZMK_STUDIO_RPC_HANDLER_SECURED);
+
+/* ===== Scroll Acceleration RPC Handlers ===== */
+
+zmk_studio_Response get_scroll_accel(const zmk_studio_Request *req) {
+    zmk_pointing_GetScrollAccelResponse resp = zmk_pointing_GetScrollAccelResponse_init_zero;
+
+    /* has_accel must be set for nanopb to serialize the submessage. */
+    resp.has_accel = true;
+    resp.accel.enabled = (pointing_settings.scroll_accel_enabled != 0);
+    resp.accel.max_milli = pointing_settings.scroll_accel_max_milli
+                               ? pointing_settings.scroll_accel_max_milli
+                               : DEFAULT_SCROLL_ACCEL_MAX_MILLI;
+    resp.accel.threshold = pointing_settings.scroll_accel_threshold;
+    resp.accel.range = pointing_settings.scroll_accel_range ? pointing_settings.scroll_accel_range
+                                                            : DEFAULT_SCROLL_ACCEL_RANGE;
+    resp.accel.min_milli = pointing_settings.scroll_accel_min_milli
+                               ? pointing_settings.scroll_accel_min_milli
+                               : DEFAULT_SCROLL_ACCEL_MIN_MILLI;
+    /* slow_range 0 is the shipping default (low-speed zone off); return it
+     * as stored rather than substituting a cursor-accel fallback. */
+    resp.accel.slow_range = pointing_settings.scroll_accel_slow_range;
+
+    LOG_INF("get_scroll_accel: enabled=%d max_milli=%u threshold=%u range=%u min_milli=%u "
+            "slow_range=%u",
+            (int)resp.accel.enabled, resp.accel.max_milli, resp.accel.threshold, resp.accel.range,
+            resp.accel.min_milli, resp.accel.slow_range);
+    return POINTING_RESPONSE(get_scroll_accel, resp);
+}
+
+zmk_studio_Response set_scroll_accel(const zmk_studio_Request *req) {
+    const zmk_pointing_SetScrollAccelRequest *set_req =
+        &req->subsystem.pointing.request_type.set_scroll_accel;
+
+    LOG_INF("set_scroll_accel: enabled=%d max_milli=%u threshold=%u range=%u",
+            (int)set_req->accel.enabled, set_req->accel.max_milli, set_req->accel.threshold,
+            set_req->accel.range);
+
+    pointing_settings.scroll_accel_enabled = set_req->accel.enabled ? 1 : 0;
+    pointing_settings.scroll_accel_max_milli =
+        set_req->accel.max_milli ? set_req->accel.max_milli : DEFAULT_SCROLL_ACCEL_MAX_MILLI;
+    pointing_settings.scroll_accel_threshold = set_req->accel.threshold;
+    pointing_settings.scroll_accel_range =
+        set_req->accel.range ? set_req->accel.range : DEFAULT_SCROLL_ACCEL_RANGE;
+    /* 0 = field absent (proto: keep current) so a partial client cannot
+     * silently wipe the low-speed zone. */
+    if (set_req->accel.min_milli) {
+        pointing_settings.scroll_accel_min_milli = set_req->accel.min_milli;
+    }
+    if (set_req->accel.slow_range) {
+        pointing_settings.scroll_accel_slow_range = set_req->accel.slow_range;
+    }
+
+    /* Apply to running system FIRST (immediate feedback) */
+    apply_scroll_accel();
+
+    /* Then persist to flash */
+    int ret = pointing_settings_save();
+    if (ret < 0) {
+        LOG_WRN("Failed to save scroll accel settings: %d", ret);
+        zmk_pointing_SetScrollAccelResponse resp = zmk_pointing_SetScrollAccelResponse_init_zero;
+        resp.which_result = zmk_pointing_SetScrollAccelResponse_err_tag;
+        resp.result.err = zmk_pointing_SetSensitivityErrorCode_SET_SENSITIVITY_ERR_STORAGE;
+        return POINTING_RESPONSE(set_scroll_accel, resp);
+    }
+
+    zmk_pointing_SetScrollAccelResponse resp = zmk_pointing_SetScrollAccelResponse_init_zero;
+    resp.which_result = zmk_pointing_SetScrollAccelResponse_ok_tag;
+    resp.result.ok = true;
+    return POINTING_RESPONSE(set_scroll_accel, resp);
+}
+
+ZMK_RPC_SUBSYSTEM_HANDLER(pointing, get_scroll_accel, ZMK_STUDIO_RPC_HANDLER_SECURED);
+ZMK_RPC_SUBSYSTEM_HANDLER(pointing, set_scroll_accel, ZMK_STUDIO_RPC_HANDLER_SECURED);
 
 #if IS_ENABLED(CONFIG_CONDUCTOR_KEY_REPEAT)
 /* ===== Key Auto-Repeat (typematic) RPC Handlers ===== */

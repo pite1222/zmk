@@ -95,6 +95,11 @@ config ZMK_INPUT_PROCESSOR_STUDIO_ACCEL
     default y
     depends on DT_HAS_ZMK_INPUT_PROCESSOR_STUDIO_ACCEL_ENABLED
 
+config ZMK_INPUT_PROCESSOR_STUDIO_SCROLL_ACCEL
+    bool "Studio Dynamic Scroll Acceleration Input Processor"
+    default y
+    depends on DT_HAS_ZMK_INPUT_PROCESSOR_STUDIO_SCROLL_ACCEL_ENABLED
+
 config ZMK_POINTING_SENSOR_CPI_MULTIPLIER_NUM
     int "Sensor CPI multiplier numerator"
     default 1

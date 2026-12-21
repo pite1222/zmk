@@ -1,0 +1,40 @@
+# Copyright (c) 2025 The Conductor Contributors
+# SPDX-License-Identifier: MIT
+
+description: |
+  Dynamic scroll-acceleration input processor for ZMK Studio.
+  Reads acceleration parameters from runtime variables set by the
+  pointing subsystem RPC handler, enabling real-time scroll
+  acceleration adjustment from Conductor Studio. Intended to run
+  on the scroll layer pipeline before X/Y is mapped to wheel events.
+
+compatible: "zmk,input-processor-studio-scroll-accel"
+
+include: base.yaml
+
+properties:
+  "#input-processor-cells":
+    type: int
+    required: true
+    const: 0
+  type:
+    type: int
+    default: 0x02 # INPUT_EV_REL
+  codes:
+    type: array
+    required: true
+  track-remainders:
+    type: boolean
+    description: |
+      Required by the input-listener (input_listener.c reads track_remainders on
+      every processor via DT_PROP). This processor keeps its own per-axis
+      remainder accumulator, so leave it unset (false) — declared only so the
+      property exists for the listener's macro expansion.
+  bypass-layer:
+    type: int
+    default: -1
+    description: |
+      Layer index that disables acceleration while active. Set to -1
+      (default) to never bypass.
+
+input-processor-cells: []
